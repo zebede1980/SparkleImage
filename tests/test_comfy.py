@@ -119,11 +119,22 @@ class TestWorkflows:
         json.dumps(graph)  # must be serialisable as-is
 
     def test_every_link_points_at_a_node_that_exists(self):
-        for graph in (workflows.qwen_edit("a", "b", 1), workflows.seedvr2_upscale("a", 2160)):
+        for graph in (workflows.qwen_edit("a", "b", 1), workflows.seedvr2_upscale("a", 2160),
+                      workflows.moss_anypaint("a", "m", "p", 1)):
             for node in graph.values():
                 for value in node["inputs"].values():
                     if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str):
                         assert value[0] in graph
+
+    def test_moss_anypaint_wires_source_mask_prompt_and_seed(self):
+        graph = workflows.moss_anypaint("sparkle/a.png", "sparkle/m.png", "a photo", seed=5)
+        assert graph["6"]["inputs"]["image"] == "sparkle/a.png"
+        assert graph["16"]["inputs"] == {"image": "sparkle/m.png", "channel": "red"}
+        assert graph["7"]["inputs"]["generated_mask"] == ["16", 0]
+        assert graph["8"]["inputs"]["prompt"] == "a photo"
+        assert graph["11"]["inputs"]["seed"] == 5
+        assert (graph["11"]["inputs"]["steps"], graph["11"]["inputs"]["cfg"]) == (8, 1.0)  # the only validated settings
+        json.dumps(graph)
 
     def test_seedvr2_resolution_is_even(self):
         assert workflows.seedvr2_upscale("a", 2161)["4"]["inputs"]["resolution"] == 2160

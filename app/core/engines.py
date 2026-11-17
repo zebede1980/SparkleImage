@@ -15,11 +15,23 @@ from app.clients import workflows
 from app.clients.catalog import ImageModel
 from app.clients.comfy import ComfyClient
 from app.clients.image_api import ImageAPIClient
+from app.core.geometry import grow_mask
 
 
 # The edit model works at ~1.5MP; a 20MP scan would only be shrunk again on the
 # PC after a slow trip through the gateway. Comfortably above the working size.
 UPLOAD_MEGAPIXELS = 4.0
+
+# MOSS's Flux2 VAE turns each 16x16 pixel block into one latent token.
+LATENT_BLOCK = 16
+
+
+def working_size(size: tuple[int, int], megapixels: float, multiple: int = 16) -> tuple[int, int]:
+    """`size` scaled to about `megapixels` (never up), each side a multiple of `multiple`."""
+    width, height = size
+    scale = min(1.0, (megapixels * 1e6 / (width * height)) ** 0.5)
+    return (max(multiple, round(width * scale / multiple) * multiple),
+            max(multiple, round(height * scale / multiple) * multiple))
 
 
 def _capped(image: Image.Image, megapixels: float) -> Image.Image:
@@ -63,6 +75,28 @@ class LocalEngine:
     async def upscale(self, image: Image.Image, short_edge: int) -> Image.Image:
         source = await self.client.upload(image)
         return await self.client.run(workflows.seedvr2_upscale(source, short_edge), workflows.OUTPUT_NODE)
+
+    async def inpaint(
+        self, image: Image.Image, mask: Image.Image, prompt: str, seed: int
+    ) -> tuple[Image.Image, Image.Image]:
+        """Regenerate the masked part with MOSS AnyPaint.
+
+        Returns the working-size result and the region it actually redrew: the
+        mask snapped out to MOSS's 16px latent blocks. AnyPaint blends its new
+        content into the photo at the edge of that region, not at the mask's,
+        so that is the region to composite back; cut at the mask's edge it shows
+        a seam wherever the redraw differs from what was there.
+        """
+        size = working_size(image.size, self.edit_megapixels)
+        # Box-filtered then any-coverage, so a scratch thinner than the scale
+        # factor still gets marked; AnyPaint itself thresholds at half-grey.
+        hole = grow_mask(mask, 0).resize(size, Image.BOX).point(lambda v: 255 if v > 0 else 0)
+        blocks = (size[0] // LATENT_BLOCK, size[1] // LATENT_BLOCK)
+        redrawn = hole.resize(blocks, Image.BOX).point(lambda v: 255 if v > 0 else 0).resize(size, Image.NEAREST)
+        source = await self.client.upload(image.convert("RGB").resize(size, Image.LANCZOS))
+        hole_name = await self.client.upload(hole)
+        result = await self.client.run(workflows.moss_anypaint(source, hole_name, prompt, seed), workflows.OUTPUT_NODE)
+        return result.convert("RGB").crop((0, 0, *size)), redrawn
 
 
 class CloudEngine:

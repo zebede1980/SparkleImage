@@ -46,13 +46,23 @@ Jobs run in the background, one at a time, and everything is saved to
 | --- | --- |
 | UI, job queue, face scoring, compositing | This container (CPU) |
 | Restorations (Qwen-Image 2.1 Edit) and upscaling (SeedVR2 7B) | ComfyUI on a GPU PC, through `comfy-gateway` |
-| Optional extra candidates, Mark & remove | nano-gpt (`seedream-v4.5`, `flux-2-max-image-to-image`, …) |
+| Optional extra candidates, Mark & remove (default) | nano-gpt (`seedream-v4.5`, `flux-2-max-image-to-image`, …) |
+| Mark & remove, if set to `qwen` or `moss_anypaint` | ComfyUI on the GPU PC |
 
 ComfyUI needs these files in its models folders (diffusion_models, text_encoders, vae, SEEDVR2):
 `qwen_image_2.1_int8_convrot.safetensors`, `qwen3vl_8b_int8_convrot.safetensors`,
 `qwen_image_2.1_vae_bf16.safetensors`, `seedvr2_ema_7b_fp8_e4m3fn_mixed_block35_fp16.safetensors`,
 `ema_vae_fp16.safetensors`, and the SeedVR2 custom node. On a 16GB card a
 restoration takes ~25 s and an upscale ~40 s.
+
+Mark & remove on `moss_anypaint` also needs the
+[moss-anypaint](https://github.com/alexw5702-afk/moss-anypaint) custom node and
+`moss_image_base_int8_convrot.safetensors`, `qwen3.5_9b_int8_convrot.safetensors`,
+`flux2-vae_small.safetensors`, `moss_anypaint_rank32.safetensors` (loras), and
+[`lora_dmd2.safetensors`](https://huggingface.co/lodestones/MOSS-Image-Base-8-steps-dmd)
+saved in loras as `moss_base_dmd2_8step.safetensors`. It removes objects in ~3 s
+warm, but redraws in 16-pixel blocks, so on thin damage across a face
+`qwen` keeps the likeness much better (ArcFace 0.90 against 0.76 in testing).
 
 ## Quick start
 
@@ -111,7 +121,9 @@ restore:
 image:                     # nano-gpt
   base_url: "https://nano-gpt.com/api/v1"
   api_key: ""
-  edit_model: "seedream-v4.5"   # Mark & remove
+  edit_model: "seedream-v4.5"   # Mark & remove, when it runs on the cloud
+processing:
+  inpaint_engine: cloud    # Mark & remove: cloud | qwen | moss_anypaint
 ui:
   auth_username: null
   auth_password: null

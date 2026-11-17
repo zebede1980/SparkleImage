@@ -24,7 +24,7 @@ from app.core.gallery import save_result
 from app.core.identity import IdentityScorer
 from app.core.jobs import Engines, JobOptions, JobStore, Worker
 from app.core.operations import Operation, get_operation
-from app.core.pipeline import RunResult, run_operation
+from app.core.pipeline import RunResult, run_local_masked, run_operation
 
 logger = logging.getLogger(__name__)
 
@@ -149,22 +149,32 @@ class Runtime:
         save: bool = True,
     ) -> RunResult:
         """Run one operation, saving the result to the gallery."""
-        await self.ensure_models()
         operation = get_operation(operation_id)
         config = self.config
+        local_method = config.processing.inpaint_engine if operation.needs_mask else "cloud"
 
-        async with self._client() as client:
-            result = await run_operation(
-                client=client,
-                operation=operation,
-                image=image,
-                models=self._models,
-                api_config=config.image,
-                processing=config.processing,
-                params=params,
-                mask=mask,
-                detector=self._detector,
-            )
+        if local_method != "cloud":
+            if not config.comfy.url:
+                raise RuntimeError(f"Mark & remove is set to {local_method}, which needs the local GPU's URL in Settings.")
+            async with ComfyClient(config.comfy.url, config.comfy.api_key, run_timeout=config.comfy.run_timeout) as comfy:
+                result = await run_local_masked(
+                    LocalEngine(comfy, config.comfy.edit_megapixels), operation, image, mask,
+                    config.processing, local_method, params=params, detector=self._detector,
+                )
+        else:
+            await self.ensure_models()
+            async with self._client() as client:
+                result = await run_operation(
+                    client=client,
+                    operation=operation,
+                    image=image,
+                    models=self._models,
+                    api_config=config.image,
+                    processing=config.processing,
+                    params=params,
+                    mask=mask,
+                    detector=self._detector,
+                )
 
         if result.success and save:
             path = save_result(
@@ -176,7 +186,8 @@ class Runtime:
                     "model": (
                         config.image.upscale_model
                         if operation.kind == "upscale"
-                        else config.image.edit_model
+                        else config.image.edit_model if local_method == "cloud"
+                        else f"local/{local_method}"
                     ),
                     "instruction": result.instruction,
                     "notes": result.notes,

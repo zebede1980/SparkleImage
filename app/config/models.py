@@ -1,6 +1,6 @@
 """Pydantic models for SparkleImage configuration."""
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import (
@@ -81,6 +81,14 @@ class ProcessingConfig(BaseModel):
         ge=1.0,
         le=100.0,
         description="Downscale sources larger than this before uploading",
+    )
+    inpaint_engine: Literal["cloud", "qwen", "moss_anypaint"] = Field(
+        default="cloud",
+        description=(
+            "What Mark & remove runs on. cloud: image.edit_model on nano-gpt. qwen: Qwen-Image "
+            "2.1 Edit on the local GPU, ~30s, best on scratches and faces. moss_anypaint: MOSS "
+            "AnyPaint on the local GPU, ~3s, good at removing objects but redraws in 16px blocks"
+        ),
     )
 
 

@@ -12,6 +12,7 @@ code did not:
 from __future__ import annotations
 
 import logging
+import random
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -20,6 +21,7 @@ from PIL import Image
 from app.clients.catalog import ImageModel
 from app.clients.image_api import ImageAPIClient, SafetyBlockedError
 from app.config.models import ImageAPIConfig, ProcessingConfig
+from app.core.engines import LocalEngine
 from app.core.faces import FaceDetector
 from app.core.geometry import composite_masked, restore_geometry
 from app.core.operations import Operation
@@ -154,5 +156,60 @@ async def run_operation(
 
     result.image = edited
     result.success = True
+    result.message = f"{operation.label} complete."
+    return result
+
+
+# AnyPaint reads no instruction, only a description of the finished picture.
+# Saying what to remove would paint it back in. On three test photos this
+# generic line did as well as a description written for each one.
+ANYPAINT_PROMPT = "an old photograph, complete and undamaged, with consistent lighting, perspective and detail"
+
+
+
+def _mask_crosses_face(mask: Image.Image, detector: FaceDetector, image: Image.Image) -> bool:
+    hard = mask.convert("L").point(lambda v: 255 if v > 127 else 0)
+    return any(hard.crop((f.x, f.y, f.x + f.width, f.y + f.height)).getbbox() for f in detector.detect(image))
+
+
+async def run_local_masked(
+    engine: LocalEngine,
+    operation: Operation,
+    image: Image.Image,
+    mask: Optional[Image.Image],
+    processing: ProcessingConfig,
+    method: str,
+    params: Optional[dict[str, Any]] = None,
+    detector: Optional[FaceDetector] = None,
+    seed: Optional[int] = None,
+) -> RunResult:
+    """A masked operation on the local GPU: Qwen edit or MOSS AnyPaint, then composited back."""
+    original = image.convert("RGB")
+    if mask is None:
+        return RunResult(image=original, success=False, message="Mark the area to work on first.")
+    seed = random.randrange(2**31) if seed is None else seed
+
+    instruction = ANYPAINT_PROMPT if method == "moss_anypaint" else operation.instruction(params)
+    result = RunResult(image=original, instruction=instruction)
+
+    if method == "moss_anypaint" and detector is not None and _mask_crosses_face(mask, detector, original):
+        result.note(
+            "The marked area crosses a face. AnyPaint redraws in 16-pixel blocks and can change a "
+            "likeness — check it closely, or switch Mark & remove to qwen in Settings."
+        )
+
+    try:
+        if method == "moss_anypaint":
+            edited, redrawn = await engine.inpaint(original, mask, instruction, seed)
+            mask = redrawn.resize(original.size, Image.NEAREST)
+        else:
+            edited = await engine.edit(original, instruction, seed)
+    except Exception as exc:
+        logger.exception("%s on the local GPU failed", operation.id)
+        return RunResult(image=original, success=False, message=f"{operation.label} failed: {exc}", notes=result.notes)
+
+    edited = composite_masked(original, restore_geometry(edited, original.size), mask, feather=processing.composite_feather)
+    result.note(f"Ran on the local GPU ({method}); only the marked area changed.")
+    result.image = _carry_exif(original, edited, processing.preserve_exif)
     result.message = f"{operation.label} complete."
     return result

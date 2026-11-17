@@ -163,7 +163,8 @@ def create_app() -> gr.Blocks:
                             sources=["upload", "clipboard"],
                             brush=gr.Brush(colors=["#ff0000"], default_size=40),
                         )
-                        mask_what = gr.Textbox(label="What is it?", placeholder="e.g. the power line")
+                        mask_what = gr.Textbox(label="What is it?", placeholder="e.g. the power line",
+                                               info="Not used by MOSS AnyPaint, which only needs the marked area")
                         mask_run = gr.Button("Remove it", variant="primary")
                     with gr.Column(scale=2):
                         mask_output = gr.ImageSlider(label="Before / after", type="pil", interactive=False)
@@ -196,6 +197,11 @@ def create_app() -> gr.Blocks:
                 with gr.Row():
                     set_base_url = gr.Textbox(label="API base URL", value=config.image.base_url)
                     set_api_key = gr.Textbox(label="API key", value=config.image.api_key, type="password")
+                set_inpaint_engine = gr.Dropdown(
+                    choices=[("Cloud (the model below)", "cloud"),
+                             ("Local GPU: Qwen-Image Edit (~30s, best on scratches and faces)", "qwen"),
+                             ("Local GPU: MOSS AnyPaint (~3s, good at removing objects)", "moss_anypaint")],
+                    value=config.processing.inpaint_engine, label="Mark & remove runs on")
                 set_edit_model = gr.Textbox(label="Model for Mark & remove", value=config.image.edit_model)
                 set_preserve_exif = gr.Checkbox(label="Preserve EXIF (Mark & remove)", value=config.processing.preserve_exif)
                 save_button = gr.Button("Save settings", variant="primary")
@@ -334,7 +340,7 @@ def create_app() -> gr.Blocks:
         mask_run.click(_run_mask, inputs=[mask_editor, mask_what], outputs=[mask_output, mask_status])
 
         def _save(comfy_url, comfy_key, edit_mp, short_edge, seed_count, margin, cloud_text,
-                  base_url, api_key, edit_model, preserve_exif):
+                  base_url, api_key, inpaint_engine, edit_model, preserve_exif):
             try:
                 save_config_changes(**{
                     "comfy.url": comfy_url.strip(),
@@ -346,6 +352,7 @@ def create_app() -> gr.Blocks:
                     "restore.cloud_models": [m.strip() for m in cloud_text.split(",") if m.strip()],
                     "image.base_url": base_url.strip(),
                     "image.api_key": api_key.strip(),
+                    "processing.inpaint_engine": inpaint_engine,
                     "image.edit_model": edit_model.strip(),
                     "processing.preserve_exif": preserve_exif,
                 })
@@ -356,7 +363,7 @@ def create_app() -> gr.Blocks:
         save_button.click(
             _save,
             inputs=[set_comfy_url, set_comfy_key, set_edit_mp, set_short_edge, set_seeds, set_margin, set_cloud,
-                    set_base_url, set_api_key, set_edit_model, set_preserve_exif],
+                    set_base_url, set_api_key, set_inpaint_engine, set_edit_model, set_preserve_exif],
             outputs=save_status,
         )
 

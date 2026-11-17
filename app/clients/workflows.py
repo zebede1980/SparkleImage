@@ -17,6 +17,12 @@ QWEN_CLIP = "qwen3vl_8b_int8_convrot.safetensors"
 QWEN_VAE = "qwen_image_2.1_vae_bf16.safetensors"
 SEEDVR2_DIT = "seedvr2_ema_7b_fp8_e4m3fn_mixed_block35_fp16.safetensors"
 SEEDVR2_VAE = "ema_vae_fp16.safetensors"
+MOSS_BASE = "moss_image_base_int8_convrot.safetensors"
+MOSS_CLIP = "qwen3.5_9b_int8_convrot.safetensors"
+MOSS_VAE = "flux2-vae_small.safetensors"
+ANYPAINT_LORA = "moss_anypaint_rank32.safetensors"
+# lodestones/MOSS-Image-Base-8-steps-dmd's lora_dmd2.safetensors, renamed on the PC.
+MOSS_DMD2_LORA = "moss_base_dmd2_8step.safetensors"
 
 
 def qwen_edit(source: str, instruction: str, seed: int, megapixels: float = 1.5, steps: int = 25) -> dict:
@@ -57,6 +63,49 @@ def qwen_edit(source: str, instruction: str, seed: int, megapixels: float = 1.5,
         },
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["39", 0]}},
         OUTPUT_NODE: {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": "sparkle/edit"}},
+    }
+
+
+def moss_anypaint(source: str, mask: str, prompt: str, seed: int) -> dict:
+    """MOSS AnyPaint: regenerate the white part of `mask`, keep the rest.
+
+    The node pack's (alexw5702-afk/moss-anypaint) shipped API graph, with the
+    mask read from the red channel of a separate black/white upload. Needs the
+    MOSS-Image *Base* model, not SFT. Its validated settings only: 8 steps,
+    CFG 1, euler/simple, both LoRAs at 1.0.
+
+    The source is used at its own size, so the caller scales it first (to a
+    multiple of 16). The prompt describes the whole finished picture; the
+    model reads no text about what was there. ~3s warm at 1.1MP on 16GB.
+    """
+    return {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": MOSS_BASE, "weight_dtype": "default"}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": ANYPAINT_LORA, "strength_model": 1.0}},
+        "15": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["2", 0], "lora_name": MOSS_DMD2_LORA, "strength_model": 1.0}},
+        "3": {"class_type": "MOSSAnyPaintModelPatch", "inputs": {"model": ["15", 0], "kv_cache": True}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": MOSS_CLIP, "type": "moss_image", "device": "default"}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": MOSS_VAE}},
+        "6": {"class_type": "LoadImage", "inputs": {"image": source}},
+        "16": {"class_type": "LoadImageMask", "inputs": {"image": mask, "channel": "red"}},
+        "7": {
+            "class_type": "MOSSAnyPaintPrepare",
+            "inputs": {"source": ["6", 0], "generated_mask": ["16", 0], "left": 0, "top": 0, "right": 0, "bottom": 0,
+                       "reference_max_edge": 384, "boundary_redraw_px": 32},
+        },
+        "8": {
+            "class_type": "MOSSAnyPaintEncode",
+            "inputs": {"clip": ["4", 0], "vae": ["5", 0], "semantic_reference": ["7", 0], "known_image": ["7", 1],
+                       "keep_mask": ["7", 3], "prompt": prompt},
+        },
+        "9": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["4", 0], "text": ""}},
+        "11": {
+            "class_type": "KSampler",
+            "inputs": {"model": ["3", 0], "positive": ["8", 0], "negative": ["9", 0], "latent_image": ["8", 1],
+                       "seed": seed, "steps": 8, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple",
+                       "denoise": 1.0},
+        },
+        "12": {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0], "vae": ["5", 0]}},
+        OUTPUT_NODE: {"class_type": "SaveImage", "inputs": {"images": ["12", 0], "filename_prefix": "sparkle/anypaint"}},
     }
 
 
