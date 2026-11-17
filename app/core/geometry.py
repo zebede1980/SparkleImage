@@ -200,14 +200,30 @@ def restore_geometry(result: Image.Image, original_size: tuple[int, int]) -> Ima
     return result.resize(original_size, Image.LANCZOS)
 
 
-def feather_mask(mask: Image.Image, radius: int) -> Image.Image:
-    """Soften a hard-edged mask so a composited edit doesn't show a seam."""
+def grow_mask(mask: Image.Image, radius: int) -> Image.Image:
+    """Binarise `mask` at half-grey and dilate it by `radius` pixels."""
     from PIL import ImageFilter
 
-    grey = mask.convert("L")
+    hard = mask.convert("L").point(lambda v: 255 if v > 127 else 0)
+    # MaxFilter(1) is a native divide-by-zero in Pillow that kills the process.
+    return hard.filter(ImageFilter.MaxFilter(2 * radius + 1)) if radius > 0 else hard
+
+
+def feather_mask(mask: Image.Image, radius: int) -> Image.Image:
+    """Soften a mask's edge outwards only, so a composited edit doesn't show a seam.
+
+    Everything inside the mask stays fully opaque and the ramp lies outside it,
+    reaching about 1.25 * radius beyond the edge. A plain blur centred on the
+    edge left a thin mask (a scratch) at ~60% strength, so 40% of the damage
+    showed through the repair.
+    """
+    from PIL import ImageChops, ImageFilter
+
+    hard = grow_mask(mask, 0)
     if radius <= 0:
-        return grey
-    return grey.filter(ImageFilter.GaussianBlur(radius))
+        return hard
+    ramp = grow_mask(hard, radius // 2).filter(ImageFilter.GaussianBlur(radius / 4))
+    return ImageChops.lighter(hard, ramp)
 
 
 def composite_masked(
@@ -216,7 +232,7 @@ def composite_masked(
     mask: Image.Image,
     feather: int = 6,
 ) -> Image.Image:
-    """Blend `edited` into `original` only where `mask` is white.
+    """Blend `edited` into `original` where `mask` is white, plus a `feather`-wide ramp outside it.
 
     Localised operations (scratch removal, object removal) must leave the rest
     of the photograph bit-identical — a generative model returns a whole new

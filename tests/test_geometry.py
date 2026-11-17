@@ -117,6 +117,19 @@ class TestCompositing:
         assert out.getpixel((10, 10)) == (255, 0, 0)     # outside the mask: original
         assert out.getpixel((90, 90)) == (0, 0, 255)     # inside the mask: edited
 
+    def test_a_thin_masked_line_is_fully_replaced_despite_feathering(self):
+        original = Image.new("RGB", (100, 100), (255, 255, 255))
+        edited = Image.new("RGB", (100, 100), (0, 0, 0))
+        mask = Image.new("L", (100, 100), 0)
+        for x in range(48, 53):
+            for y in range(100):
+                mask.putpixel((x, y), 255)
+
+        out = composite_masked(original, edited, mask, feather=8)
+        assert all(out.getpixel((x, 50)) == (0, 0, 0) for x in range(48, 53))  # a scratch: none shows through
+        assert out.getpixel((56, 50)) != (255, 255, 255)                         # the ramp is outside
+        assert out.getpixel((70, 50)) == (255, 255, 255)                         # and it ends
+
     def test_masked_composite_resizes_a_mismatched_edit(self):
         original = Image.new("RGB", (100, 100), (255, 0, 0))
         edited = Image.new("RGB", (400, 400), (0, 0, 255))
